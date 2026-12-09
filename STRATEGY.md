@@ -36,15 +36,15 @@ bot, not from the practice window.
 
 Holding RAY long-only reached +10% at some point in ~18% of those windows. SOL managed it in ~3% and
 ETH in ~2%. **RAY is the only name in the universe with a right tail**, so RAY is where the whole
-book goes. Entering at step 1 scores ≥1.10 in 4.9% of windows; entering a day later scores ≥1.10 in
-2.7%. Nothing in the preceding candles improves the odds of catching the tail, and waiting costs.
+book goes. Entering on the first candle after step 1 scores 1.10 or better in 4.9% of windows; entering
+on the first *rising* candle scores 1.10 or better in 6.0%. The wait has never cost a fill.
 
 ## The rule
 
 | | |
 |---|---|
 | Universe | `["ETH","SOL","RAY"]`, quoted in BTC |
-| Entry | RAY, **100%** of holdings, at the first step the window allows |
+| Entry | RAY, **100%** of holdings, at the first candle after step 1 that **closes above its open** |
 | Exit | equity is **at a new running high** *and* **≥1500 bps** above where the position started |
 | Stop | **−300 bps** hard stop from the entry equity |
 | Repeat | **never** — one round trip per window |
@@ -57,11 +57,24 @@ number that leaves is the number that gets scored. A trailing exit 600 bps below
 `final × 0.94`; the same exit taken at the high books `final`. That is the whole reason the exit
 condition has two clauses instead of one.
 
-**Why a 300 bps stop and not looser.** It is free in the tail: 4.9% of windows reach 1.10 with the
-stop and 4.9% without it. What it buys is the left side. Over the 185 windows the stop moves the mean
-from 0.9323 to 0.9510 and the worst window from 0.4129 to 0.8183, because it bounds the one excursion
-that would otherwise set the drawdown for the entire window. A bound that costs nothing and removes
+**Why a 300 bps stop and not looser.** It is free in the tail: sweeping stop depth from 100 to 500 bps
+never raises which windows clear 1.10, it only lowers it. At 100 bps the stop sits inside the noise of
+these names, turns would-be winners into stop-outs and drops `P(1.15)` to 2.2%. What 300 bps buys is the
+left side: it bounds the one excursion that would otherwise set the drawdown for the entire window,
+lifting the worst of the 185 from 0.4129 to 0.8183. A bound that costs nothing in the tail and removes
 the worst case is not a parameter to tune, it is a parameter to take.
+
+**Why the entry waits for a rising candle.** The score never recovers a dip, so a dip taken *before* the
+run is subtracted from the win exactly like one taken after it. Buying at step 1 buys whatever the first
+candle happens to be, and over 185 windows that candle is red more often than not, which makes the entry
+itself the drawdown the whole window is scored against. Deferring to the first candle that closes above
+its open removes that. The exit cannot repair the tail: a 110-configuration stop and profit-lock sweep
+moved `P(1.10)` and `P(1.15)` not at all, to the digit. The entry can, and does, taking `P(1.10)` from
+4.9% to 6.0% and `P(1.05)` from 8.6% to 10.3% while holding `P(1.15)` and leaving the share of windows
+with no fill at all at zero. The filter is deliberately the plainest one available: an MA4-filtered or
+two-green-candles version reaches the same `P(1.10)` but gives up `P(1.15)` and does not hold up across
+the two halves of history. Past step 250 the filter yields, so a line that only ever falls still fills.
+
 
 **Why never re-enter.** After an exit the peak that the score is measured against is the banked high.
 Any wobble from there at all — including the fee paid to get back in — is a fresh excursion against a
@@ -74,21 +87,21 @@ Over the 185 real windows, driving the real binary:
 
 | | this bot | the previous washout bot |
 |---|---|---|
-| mean | 0.9510 | 0.9427 |
-| median | 0.9308 | 0.9671 |
-| worst window | 0.8183 | 0.6691 |
-| **best window** | **1.2043** | **1.1396** |
-| P(≥1.05) | 8.6% | 2.7% |
-| P(≥1.10) | **4.9%** | 1.1% |
+| mean | 0.9533 | 0.9427 |
+| median | 0.9316 | 0.9671 |
+| worst window | **0.8183** | 0.6691 |
+| **best window** | **1.1966** | **1.1396** |
+| P(≥1.05) | **10.3%** | 2.7% |
+| P(≥1.10) | **6.0%** | 1.1% |
 | P(≥1.15) | **2.7%** | 0.0% |
-| P(≥1.20) | 0.5% | 0.0% |
+| P(≥1.20) | 0.0% | 0.0% |
 
-The previous bot scored 1.1372 on the practice window. It is worth being precise about what that
-number was: over 185 real windows its **best possible** result was 1.1396. 1.1372 was not its level,
-it was its ceiling, realised on the one window it had been tuned against. It could not reach 1.15 in
-a single one of 185 tries, because a strategy that buys dips and banks bounces cannot compound a trend
-it keeps stepping out of. The new bot gives up 3.6 points of median to buy a distribution that
-actually has a right shoulder: three windows above 1.15, one at 1.204, where the old design had none.
+The previous bot scored 1.1372 on the practice window by buying dips and banking bounces, and its
+design ceiling over 185 real windows was 1.1396: 1.1372 was not its level, it was its ceiling,
+realised on the one window it had been tuned against. It could not reach 1.15 in a single one of
+185 tries, because a strategy that steps out of every trend cannot compound one. This bot scores
+1.0558 on that same practice window, and over the 185 real windows it reaches 1.15 in five of them,
+where the old design reached it in none.
 
 **The median is below 1.0 on purpose, and so is the mean.** If the prize paid the average entrant,
 this would be the wrong bot — hold nothing and score exactly 1.0. The prize pays the **top three of

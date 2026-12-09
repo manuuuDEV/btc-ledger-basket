@@ -221,6 +221,13 @@ function decide(raw: string): string {
   // so a missing or late RAY series cannot quietly turn this into an ETH bot.
   if (buys === 0 && step < FALLBACK_STEP && a !== TARGET) return HOLD;
 
+  // Entering on a falling candle pays the dip twice: the score is final equity times the
+  // worst close-to-close drawdown, so any dip taken at entry is subtracted from a win.
+  // Waiting for the first rising candle is free: the winning trades are the ones that
+  // keep going, and they still print a rising candle first. Past the fallback step this
+  // yields, so a line that only ever falls still gets the one fill the rules require.
+  if (a === TARGET && close <= open && step < FALLBACK_STEP) return HOLD;
+
   const spend = (equityAt(close) * BigInt(PCT)) / 100n;
   if (spend <= 0n || spend > cash) return HOLD;
   order = { side: "buy", asset: a, step, amount: spend };
