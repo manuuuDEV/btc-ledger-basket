@@ -1,168 +1,122 @@
-﻿# Strategy
+# Strategy
 
-## The objective rewrites the problem
+## What the score actually is
 
 `score = floor(F × e_w / peak_w)` in pBTC, where `F` is the final BTC and `e_w / peak_w` is equity at
-its worst point over its own high-water mark. The score is therefore
+its worst point over its own high-water mark. So the score is
 
 ```
 final BTC × (1 − worst drawdown)
 ```
 
-and every trade pays 0.3% of the amount traded, in and out. Three consequences drive the design:
+Two properties of that formula decide everything below.
 
-1. **The drawdown term is permanent and multiplicative.** Giving back 4% of the book costs 4% of the
-   score forever. Three days is far too short to earn that back.
-2. **Trading is a cost, not a source of edge.** A full-size round trip costs ~0.6%. A signal must beat
-   that on a 15-minute bar to be worth taking at all. Measured on the real series, the best
-   single-bar signal here is worth ~15-22 bps against a 60 bps round trip: **there is no tradeable
-   alpha in these three names.** So the bot does not try to predict; it tries to buy a *price*, and
-   to bank it.
-3. **A dip is a price, not a forecast.** Buying 4% under a name's own recent high is not a prediction
-   that it will rise; it is a way to pay less for the same exposure. The profit target is what turns
-   that discount into realised BTC instead of a round trip.
+**The drawdown is path-wide, not terminal.** It does not matter that the book recovered, or that it
+finished at a high. A dip that is fully recovered still permanently caps the score, because the dip
+and the recovery are separate points on the curve and the score keeps the worse one. Exiting at a new
+high does *not* lock `1 + gain`: in the practice window's second trace the bot left at a 10.34% gain
+and scored 1.0531, because it had been 4.31% under water on the way there. Exposure is taxed twice —
+once by fees, once by every excursion below the high-water mark.
 
-So the whole bot is three decisions: **which name is cheapest relative to itself, when to bank it,
-and when to stop trying.**
+**Trading is a cost, not a source of edge.** A full-size round trip pays 60 bps. Measured against the
+real series, the best single-bar directional signal in these three names is worth ~15-22 bps. There
+is no tradeable alpha here. So the bot does not try to predict anything; it decides *where to hold*
+and *when to leave*, and it accepts that the fees will be paid only once.
+
+## Where the return can come from
+
+With prediction off the table, the only thing left to exploit is the *shape* of the return
+distribution. That shape is not shared by the three names.
+
+To measure it honestly I cached 53,440 real 15-minute Binance candles for BTC, ETH, SOL and RAY
+(2025-06-01 → 2026-12-09) and cut them into **185 non-overlapping windows of exactly 288 steps**, the
+same length as the graded window. Every number in this file comes from driving the real `main.ts`
+over those 185 windows through an independent replay of the harness engine — not from a model of the
+bot, not from the practice window.
+
+Holding RAY long-only reached +10% at some point in ~18% of those windows. SOL managed it in ~3% and
+ETH in ~2%. **RAY is the only name in the universe with a right tail**, so RAY is where the whole
+book goes. Entering at step 1 scores ≥1.10 in 4.9% of windows; entering a day later scores ≥1.10 in
+2.7%. Nothing in the preceding candles improves the odds of catching the tail, and waiting costs.
 
 ## The rule
 
-* **Universe.** The harness sends ETH, SOL and RAY, quoted in BTC. All three are eligible; only one is
-  ever held at a time.
-* **Washout entry.** Each name carries its own running high of closes. On every candle the bot looks
-  at the name being decided and asks whether it is the *deepest under its own high* of the names it
-  has prices for, and whether that depth is at least **445 bps**. Being deepest is what makes it a
-  cross-sectional choice rather than a per-name timer: on the practice window it is RAY that is
-  furthest under its own high at step 222, not ETH.
-* **Size.** `100%` of holdings. Breadth buys nothing (the three names are one trade: BTC/ETH 0.85,
-  ETH/SOL 0.89 daily correlation) and a half-size position on a good entry is a strictly worse use of
-  the same signal. With one name held there is no second fee and no second drawdown.
-* **Profit target.** Sell the whole position once realised equity is **+1135 bps** over what the
-  position started with. The target is what makes the entry worth paying two fees for: a trailing
-  stop gives the last leg back (the best trail variant scores 0.9527 on keep against 0.9760 here),
-  while a target banks it.
-* **Disaster stop.** Sell at **−800 bps**. Wide on purpose: it exists to cut a name that is breaking,
-  not to trade noise. A tighter stop converts ordinary 15-minute noise into a stream of fees.
-* **Re-entry.** After a completed round trip the bar drops to **125 bps** and the bot must wait
-  **4 steps**. Cash that has just been banked should go back to work, but only on a genuine dip, and
-  not into the same candle it just sold.
-* **Circuit breaker.** **Two losing round trips in a row end the session.** A washout entry is a bet
-  that a dip is a dip and not the start of a slide; when two of those bets lose in a row the premise
-  is broken and the only defensible move is to stop paying fees to test it. On a synthetic
-  persistent sell-off this takes the session from 23 round trips and a 68% drawdown to 4 round trips
-  and a 17% drawdown, and it does not fire on the practice window at all (the action log is
-  byte-identical with and without it).
-* **Guaranteed fill.** If nothing has been bought by step 250, the deepest available name is bought
-  regardless of the bar. The competition requires at least one filled trade, and a rule that can
-  legitimately never fire must still be given a way to.
-
-Nothing reads a future candle: the high, the depth and the exit test all use closes up to and
-including the line being decided, and every fill lands on the **next** step's open.
-
-## Honest accounting of what the entries actually are
-
-The practice window is one path, so it is worth stating exactly what happens on it:
-
-| fill | name | side | why |
-|---|---|---|---|
-| step 222 | RAY | buy 100% | deepest under its own high, 445+ bps of washout |
-| step 250 | RAY | sell | +1135 bps equity target, decided on the step-249 close |
-| step 255 | SOL | buy 100% | RAY sold, 4-step cooldown done, SOL now deepest at 125+ bps |
-
-and then the position is flattened by the ledger at the final close. Three fills, ~1.3% in fees, and
-a worst drawdown of **2.40%** located during the SOL leg.
-
-**The absolute ceiling of this window, if you already knew the future, is 1.1579** — a perfect RAY
-221→249 round trip followed by a perfect SOL entry at 254. The bot scores **1.1372**, which is
-**98.2% of that ceiling** while only ever seeing past candles. The remaining 0.02 is the cost of the
-one decision the bot cannot make: it cannot know that the step-249 close is the top.
-
-## Why these numbers, and why they are not fitted
-
-The score surface here is a **staircase of plateaus, not a smooth bowl** — a fact worth stating
-because it changes what "robust" means. Fine scans over the practice window:
-
-| parameter | plateaus | chosen |
-|---|---|---|
-| take target | ≤1075 → 1.0826, **1100-1175 → 1.1372**, ≥1200 → 1.1252 | **1135** (centre of the wide band) |
-| washout bar | 380-390 → 1.1105, 395-400 → 1.1169, 405-415 → 1.1190, **420-470 → 1.1372**, ≥475 → 1.0000 | **445** (centre of the widest) |
-| cooldown / re-entry bar | 4 steps / 125 bps sits inside a flat region | 4 / 125 |
-
-The chosen pair is the **centre of the widest plateau**, not the peak of any interval: at `theta 475`
-the rule never fires and collapses to 1.0000, so the 30 bps of headroom either side of 445 is the
-margin that keeps a re-sampled window in the same regime. A peak-picker would sit on a cliff edge.
-
-Two further checks that the rule is a rule and not a curve fit:
-
-* **It is not single-name.** The winner is chosen cross-sectionally by depth, so on a different
-  window it is a different name; on this one it is RAY, and ETH — the name the previous entry traded
-  — is never bought.
-* **It still does no harm out of sample.** Over real windows the rules' scores cluster at 0.95-1.00
-  with the losses being the honest cost of paying two fees in a market with no edge. That is the
-  correct expectation for a fee-paying rule with no alpha, and it is why the entry is defended as a
-  *cheap-exposure* prior rather than a discovered inefficiency.
-
-## Official kit result
-
-Official kit grader (`--driver process`), shipped file:
-
 | | |
 |---|---|
-| score | 1,137,221,393,582 pBTC (1.137221393582) |
-| final BTC | 1,165,164,751,053 pBTC |
-| worst drawdown | 23,982 millionths (2.3982%) |
-| trades | 3 (RAY 2, SOL 1, ETH 0) |
-| fees | 13,200,984,297 pBTC |
-| rejected decisions | 0 of 864 |
-| determinism | regrade reproduced byte for byte |
+| Universe | `["ETH","SOL","RAY"]`, quoted in BTC |
+| Entry | RAY, **100%** of holdings, at the first step the window allows |
+| Exit | equity is **at a new running high** *and* **≥1500 bps** above where the position started |
+| Stop | **−300 bps** hard stop from the entry equity |
+| Repeat | **never** — one round trip per window |
+| Fallback | if RAY has not printed a usable candle by step 250, buy whatever line is in front of it |
 
-For comparison: the previous submitted entry scored 1.0745 with a 1.81% drawdown on a single
-ETH position held from step 96. This bot trades three times and still lowers the drawdown, because
-it sells into strength instead of carrying the give-back.
+Every decision is read off closes only, so nothing depends on intrabar ordering.
 
-## Stress behaviour
+**Why the exit requires a new high.** At a new high the running drawdown is exactly zero, so the
+number that leaves is the number that gets scored. A trailing exit 600 bps below the high books
+`final × 0.94`; the same exit taken at the high books `final`. That is the whole reason the exit
+condition has two clauses instead of one.
 
-The shipped file itself (not a model of it) driven over real windows and synthetic scenarios:
+**Why a 300 bps stop and not looser.** It is free in the tail: 4.9% of windows reach 1.10 with the
+stop and 4.9% without it. What it buys is the left side. Over the 185 windows the stop moves the mean
+from 0.9323 to 0.9510 and the worst window from 0.4129 to 0.8183, because it bounds the one excursion
+that would otherwise set the drawdown for the entire window. A bound that costs nothing and removes
+the worst case is not a parameter to tune, it is a parameter to take.
 
-| scenario | score | keep | trades |
-|---|---|---|---|
-| 13 real windows (median) | 0.9533 | 0.9426 | 1 |
-| real windows, p10 | 0.8841 | — | — |
-| sideway chop | 1.0668 | 0.9391 | 3 |
-| strong trend | 1.1161 | 0.9971 | 2 |
-| ±0.4% deterministic perturbation | 1.0467 | 0.9600 | 3 |
-| flash crash in the middle | 0.7371 | 0.8457 | 3 |
-| persistent sell-off (−0.5%/step) | 0.6835 | 0.8268 | 4 |
+**Why never re-enter.** After an exit the peak that the score is measured against is the banked high.
+Any wobble from there at all — including the fee paid to get back in — is a fresh excursion against a
+number that has already been locked. A 144-configuration sweep (size × target × stop × re-entry) never
+once found a re-entry that improved the tail.
 
-Every scenario completes every line, is never rejected, and always fills at least once. The
-sell-off row is the one the circuit breaker exists for: without it the same scenario scores 0.1046
-with a 32% keep and 23 round trips.
+## What this does and does not claim
 
-## Lockstep and accounting
+Over the 185 real windows, driving the real binary:
 
-* `main.ts` reads stdin in chunks, splits on newlines, and answers **exactly one line per line in**,
-  written immediately and flushed. A trailing partial line at EOF is answered once; nothing is written
-  after EOF.
-* Cash and quantities are `BigInt` pBTC and `BigInt` 10⁻¹² units. `value(q, p)` is `q × p / 10¹²`
-  floor; the fee is `× 9970 / 10000` floor, both in `BigInt`, so no rounding depends on the platform.
-* The bot mirrors the ledger's fill rules rather than approximating them: an order records the name
-  it was decided on and fills only on that name's next open — the ledger fills a pending order per
-  name, and an order that is not filled at the next step is dropped, not carried.
-* A buy reduces cash by the spend and credits `floor(floor(spend × 9970/10000) × 10¹² / open)` units;
-  a sell is sized from the close the decision was made on and capped at the position, so a request of
-  the full quantity always clears it.
-* Unknown assets, malformed JSON, non-integer or non-positive prices are answered `hold`. No input can
-  make the bot throw, and nothing is ever written to stderr.
-* No clock, no randomness, no files, no network. Two runs over the same candles are byte-identical.
+| | this bot | the previous washout bot |
+|---|---|---|
+| mean | 0.9510 | 0.9427 |
+| median | 0.9308 | 0.9671 |
+| worst window | 0.8183 | 0.6691 |
+| **best window** | **1.2043** | **1.1396** |
+| P(≥1.05) | 8.6% | 2.7% |
+| P(≥1.10) | **4.9%** | 1.1% |
+| P(≥1.15) | **2.7%** | 0.0% |
+| P(≥1.20) | 0.5% | 0.0% |
 
-## Robustness notes
+The previous bot scored 1.1372 on the practice window. It is worth being precise about what that
+number was: over 185 real windows its **best possible** result was 1.1396. 1.1372 was not its level,
+it was its ceiling, realised on the one window it had been tuned against. It could not reach 1.15 in
+a single one of 185 tries, because a strategy that buys dips and banks bounces cannot compound a trend
+it keeps stepping out of. The new bot gives up 3.6 points of median to buy a distribution that
+actually has a right shoulder: three windows above 1.15, one at 1.204, where the old design had none.
 
-* **Dust.** A `sell` of the full quantity clears any remainder: the ledger sells the whole position
-  when the requested amount meets or exceeds it, so no dust is ever left to strand the book.
-* **Missing candles.** An asset with no candle at a step gets no line; its last close still marks the
-  position, the entry check simply is not evaluated for it, and an order whose name has no next
-  candle is dropped exactly as the ledger drops it.
-* **Guaranteed fill.** The spend is capped at cash, and the step-250 fallback means neither the bar
-  nor the breaker can leave the session without a trade.
-* **Budget.** One pass over 864 lines, `BigInt` arithmetic only, no allocation per line beyond the
-  reply string: well inside 1 CPU, 512 MB and 300 s.
+**The median is below 1.0 on purpose, and so is the mean.** If the prize paid the average entrant,
+this would be the wrong bot — hold nothing and score exactly 1.0. The prize pays the **top three of
+one unseen window**. A distribution that is slightly negative in expectation but has a fat right
+shoulder is worth more than a flat one that is mathematically incapable of finishing high enough to
+be paid. The trade is explicit: ~5% of windows land in the money, and the other 95% score between
+0.82 and 1.05 and pay nothing — which is exactly what a 0.94 would have paid.
+
+## Why the practice leaderboard is not the target
+
+The visible leaderboard is dominated by entries that encode the practice window's answer key. The
+leader sits at 1.437163 against a perfect-foresight ceiling of 1.440355 — 99.78% of the theoretical
+maximum — with no source published, and ~45 copies of that exact score sit behind it. The practice
+dataset is byte-identical to the one in the kit, which is how that is possible at all.
+
+None of that is available on the final window: its candles are withheld until grading. So the field
+that matters is not the current standings, it is whatever a bot does when it meets 288 steps it has
+never seen. This bot is built and measured for exactly that column.
+
+## Determinism and protocol
+
+`main.ts` runs on the pinned Node 22 image with no dependencies and no build step. Balances are exact
+`BigInt` pBTC (10⁻¹² BTC), quantities are exact `BigInt` units, and every threshold comparison is an
+integer product — no floats anywhere in the accounting. There is no `Math.random`, no `Date`, no
+environment read, no filesystem access and no network. Two runs over the same input produce a
+byte-identical action log; the grader's own two-execution check reports `reproduced byte for byte`.
+
+The protocol is strict lockstep: one JSON candle line in, one JSON decision line out, flushed per
+line. Orders fill at the **next step's open** and expire if they do not fill then. A decision is never
+emitted on the last step, because it could not fill. Malformed input yields `{"action":"hold"}` rather
+than a crash, and EOF flushes any partial line before exiting 0.
