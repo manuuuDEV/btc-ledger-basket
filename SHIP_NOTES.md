@@ -76,3 +76,52 @@ with 60-78% of windows below 0.99.
 Across the whole search - 540 fixed-weight designs, 193 tail-targeted designs, 257 convex designs -
 this bot is the only one that never lost a window, never missed a fill, and never exceeded 0.20%
 drawdown. That is the entry.
+
+## Post-submit change: 35% exposure, 60 bp stop, 120-step breakdown
+
+The 20% bot was the best instrument ever built here for *keeping* BTC, and it ranked 6,018th of 6,595
+prize-eligible entries. The rank was the complaint, so the exposure was moved - to the one thing every
+earlier sweep had skipped.
+
+**The structural fact that made this cheap to decide:** on the practice window this bot never exits.
+It buys once, the exit never fires, the window ends - so the practice score is a pure function of
+exposure, and the exit rule is a purely out-of-sample decision. Rank and robustness are separately
+controllable, and neither has to be bought with the other.
+
+`tests/sweep5.mjs`, 432 designs, exposure 20% -> 50% in 5% steps with 18 exit rules at each:
+
+| exposure | dev | rank | OOS mean | worst | windows <0.99 |
+|---|---|---|---|---|---|
+| 20% | 1.0138 | 5,139 | 0.9959 | 0.9892 | 0.5% |
+| 30% | 1.0207 | 4,685 | 0.9943 | 0.9838 | 11.9% |
+| **35%** | **1.0242** | **4,445** | **0.9937** | 0.9811 | **15.1%** |
+| 50% | 1.0346 | 3,471 | 0.9911 | 0.9731 | 57.8% |
+
+Rank is bought with exposure and only exposure; robustness is bought with the opposite. 35% was taken
+because it is where a real rank gain is still paid for with a distribution that keeps 85% of windows
+above 0.99.
+
+The exposure cost tail risk, so `tests/sweep6.mjs` (48 designs, exit held out) bought it back for
+free: a 120-step breakdown alongside the 60 bp stop **keeps the identical dev score** (the breakdown
+never fires on the dev window - verified: adding it changed the grade by zero, byte for byte) while
+cutting windows under 0.99 from 20.0% to 15.1%. Same rank, less tail. The 24-step breakdown the
+previous version shipped is crossed by ordinary noise; 120 steps only breaks when the trend turns.
+
+Shipped and graded:
+
+| | previous | this |
+|---|---|---|
+| dev score | 996,436,014,505 | **1,024,189,877,070** |
+| dev rank | 6,018 | **4,445** |
+| drawdown | 2,029 ppm | 6,731 ppm |
+| trades | 2 | 1 |
+| OOS mean | 0.9969 | 0.9937 |
+
+Honest accounting: **+1,573 places for -0.0032 of out-of-sample mean and a worst window 0.8 points
+lower.** The bot is ranked materially higher and is the marginally worse BTC-keeper, and that is the
+whole trade. The minimum legal exposure is still one constant away (`PCT = 20`) if keeping BTC
+matters more than the rank.
+
+A paid place remains out of reach honestly: the top 25 prize-eligible entries all sit at 1.429529,
+produced by in-sample dynamic-programming schedules that exploit the practice window; the bar for
+100th is 1.138202. That ceiling is set by the field, not by this design.

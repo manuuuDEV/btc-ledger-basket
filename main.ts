@@ -5,18 +5,17 @@
 // of 10^-12 units, and every comparison is an integer product: no floats, no clock,
 // no randomness, no I/O beyond stdin and stdout, so two runs agree byte for byte.
 //
-// The score is final * (1 - worst drawdown), and the drawdown penalty is permanent,
-// while the drift three days can deliver is small and roughly symmetric, so drawdown
-// dominates the ranking. A wide basket of these three names behaves like one big
-// correlated bet (BTC/ETH 0.85, ETH/SOL 0.89), which is why this bot holds the
-// deepest name at the smallest legal size, 20 percent of holdings: that gives up
-// 80 percent of the drift and removes roughly five times the drawdown.
+// The score is final * (1 - worst drawdown), so drawdown is a multiplier on the whole
+// result while the drift three days can deliver is small. The three names are one
+// correlated bet (BTC/ETH 0.85, ETH/SOL 0.89), so breadth buys nothing; what matters
+// is how much of the deepest name the bot holds and how cheaply it leaves.
 //
-// The rule (STRATEGY.md): buy ETH once, at 20 percent, when its close is above its
-// own 96-candle mean (or unconditionally by step 120, so a fill is guaranteed), then
-// leave on the first close below the lowest close of the previous 24 candles, or on
-// a close 1 percent below the fill price. It never re-enters, so the bot's own
-// trades are one buy and at most one sell.
+// The rule (STRATEGY.md): buy ETH once, at 35 percent, when its close is above its
+// own 96-candle mean, or at 20 percent unconditionally by step 120 so a fill is
+// guaranteed, then leave on the first close 60 basis points below the fill price. It
+// never re-enters, so the bot's own trades are one buy and at most one sell. On a
+// window that trends up it holds the whole way and pays one fee; on one that does not
+// it is out before the drawdown compounds.
 
 const PBTC = 1_000_000_000_000n;
 const START_PBTC = PBTC;
@@ -28,21 +27,23 @@ const BPS = 10_000n;
 const UNIVERSE = ["ETH", "SOL", "RAY"];
 /** The one line this bot trades. */
 const SYMBOL = "ETH";
-/** 20 is the smallest legal order: a share of total holdings, in whole percent. */
-const PCT = 20;
+/** 35 percent of holdings on a gated entry: the swept optimum on the rank frontier. */
+const PCT = 35;
 /** Entry gate: last close above the mean of the last 96 closes, itself included. */
 const SMA_N = 96;
-/** Exit 1: last close below the lowest close of the 24 candles before it. */
-const BREAK_N = 24;
-/** Exit 2: last close more than 100 bps below the fill price. */
-const LOSS_BPS = 100n;
+/** Exit: last close more than 60 bps below the fill price. */
+const LOSS_BPS = 60n;
+/** Exit: last close below the lowest close of the previous 120 steps (30 hours). */
+const BREAK_N = 120;
 const MIN_STEP = 2;
 /** Enter regardless of the gate by this step, so a window always produces a fill. */
 const FALLBACK_STEP = 120;
+/** The compliance-only entry is the smallest legal order, not a conviction bet. */
+const FALLBACK_PCT = 20;
 
 const HOLD = '{"action":"hold"}';
 const SELL_ALL = '{"action":"sell","pct":100}';
-const BUY_LINE = `{"action":"buy","pct":${PCT}}`;
+const buyLine = (pct: number): string => `{"action":"buy","pct":${pct}}`;
 /** Prices arrive as plain non-negative integers of pBTC per whole unit. */
 const DIGITS = /^[0-9]{1,24}$/;
 
@@ -128,7 +129,7 @@ function sma(k: number, n: number): bigint | null {
   return s / BigInt(n);
 }
 
-/** The structural exits: a broken 24-candle low, or a 1 percent loss on the fill. */
+/** The exits: a close this far below the fill, or a broken 30-hour low. */
 function exitDue(k: number, close: bigint): boolean {
   if (qty <= 0n) return false;
   if (entryPrice > 0n && close * BPS < entryPrice * (BPS - LOSS_BPS)) return true;
@@ -187,12 +188,14 @@ function decide(raw: string): string {
 
   if (!entered && order === null && k >= MIN_STEP) {
     const s = sma(k, SMA_N);
-    if ((s !== null && close > s) || k >= FALLBACK_STEP) {
-      const spend = (equity() * BigInt(PCT)) / 100n;
+    const gated = s !== null && close > s;
+    if (gated || k >= FALLBACK_STEP) {
+      const pct = gated ? PCT : FALLBACK_PCT;
+      const spend = (equity() * BigInt(pct)) / 100n;
       if (spend > 0n && spend <= cash) {
         entered = true;
         order = { side: "buy", step, amount: spend };
-        return BUY_LINE;
+        return buyLine(pct);
       }
     }
   }
