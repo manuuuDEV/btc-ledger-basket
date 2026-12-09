@@ -35,8 +35,18 @@ decisions: which asset, how much, and when to leave.
   the first step at which the 96-close mean exists at all, so on a window that dips immediately this
   costs nothing — and on a window that never dips it still guarantees a filled trade, which the
   competition requires. Verified over 185 real windows: 0 windows without a fill.
-* **Exit.** Sell the whole position at the first close more than 40 basis points below the fill price.
-* **No re-entry.** One round trip at most, ~0.6% in fees, and no fee at all if the exit never fires.
+* **Exit.** Two ways out, both read from closes only: sell the whole position at the first close
+  more than 40 basis points below the fill price, **or** — once the position is 200 bps in profit —
+  at the first close more than 220 bps below its own high since the fill. The second exit exists
+  because the score charges the drawdown *from the equity peak*, and a stop measured from the fill
+  can never fire on a position that is working, so on its own it protects nothing after the trade
+  turns profitable. The 220 bps width is not arbitrary: on the practice window every pullback before
+  the finish is shallower than the final fall, so a tighter trail (100 bps scores 0.9841, 60 bps
+  0.9898 in the replica) exits into the middle of the run and gives away the rest of the move.
+  220 bps leaves the practice score *exactly* unchanged — the trail never fires there, the graded
+  result is byte-identical — while cutting the worst window's drawdown from 3.69% to 2.53% across
+  185 real windows and lifting the worst window's score from 0.9526 to 0.9652.
+* **No re-entry.** One round trip at most, ~0.6% in fees, and no fee at all if neither exit fires.
 
 Nothing reads a future candle: entry and exit both use `closes[0..k]` and fill at `k+1`'s open.
 

@@ -38,6 +38,18 @@ const DIP_BPS = 50n;
 /** Exit: last close more than 40 bps below the fill price. */
 const LOSS_BPS = 40n;
 /**
+ * The trailing exit. A stop measured from the fill can never fire on a position
+ * that is working, so it protects nothing once the trade is in profit; the score
+ * is final * (1 - worst drawdown from the equity peak), and the only way to cap
+ * that drawdown is to give the gain back only a fixed slice. The trail is 220 bps
+ * wide so that it clears the intra-run pullbacks a trending asset makes: on the
+ * practice window every pullback before the end is shallower than the final fall,
+ * so a tighter trail exits early and misses the rest of the move.
+ */
+const TRAIL_BPS = 220n;
+/** The trail only arms once the position is 200 bps in profit, so noise cannot open it. */
+const ARM_BPS = 200n;
+/**
  * The gate is only meaningful once the mean it measures against exists, which is the
  * 96th close (index 95); before that there is no signal at all.
  */
@@ -71,6 +83,8 @@ let cash = START_PBTC;
 let qty = 0n;
 /** The fill price of the open position, 0 when flat. */
 let entryPrice = 0n;
+/** The highest close since the fill: the reference for the trailing exit. */
+let highPrice = 0n;
 /** The step the line being answered belongs to, 0 at the first, -1 before it. */
 let step = -1;
 let stepT = -1;
@@ -107,6 +121,7 @@ function settle(open: bigint, close: bigint): void {
     cash -= o.amount;
     qty += q;
     entryPrice = open;
+    highPrice = open;
     return;
   }
   // The ledger sizes a sale from the close it was decided on and caps it at the
@@ -119,14 +134,23 @@ function settle(open: bigint, close: bigint): void {
   if (qty < 0n) qty = 0n;
   if (qty === 0n) {
     entryPrice = 0n;
+    highPrice = 0n;
     exited = true;
   }
 }
 
-/** The exit: a close this far below the fill. */
+/**
+ * The exit, two ways: the position has fallen 40 bps below its fill, or it is
+ * 200 bps in profit and has given back 220 bps from its own high. Both are read
+ * off closes only, so nothing here depends on intrabar order.
+ */
 function exitDue(close: bigint): boolean {
   if (qty <= 0n) return false;
-  return entryPrice > 0n && close * BPS < entryPrice * (BPS - LOSS_BPS);
+  if (entryPrice <= 0n) return false;
+  if (TRAIL_BPS > 0n && highPrice * BPS >= entryPrice * (BPS + ARM_BPS)) {
+    if (close * BPS < highPrice * (BPS - TRAIL_BPS)) return true;
+  }
+  return close * BPS < entryPrice * (BPS - LOSS_BPS);
 }
 
 /** Mean of the last n closes ending at k, or null until they exist. */
@@ -180,6 +204,7 @@ function decide(raw: string): string {
   settle(open, close);
   closes.push(close);
   const k = closes.length - 1;
+  if (qty > 0n && close > highPrice) highPrice = close;
 
   if (exited || exitDue(close)) {
     exited = true;
