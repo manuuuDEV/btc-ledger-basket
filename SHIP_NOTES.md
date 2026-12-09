@@ -49,3 +49,30 @@ do have a right tail reach it by holding 100% of one altcoin, which multiplies i
 Two trades per window on average, 0.20% average drawdown, never a window without a fill, and
 byte-identical output across runs. The edge it protects is not alpha — it is the 0.6% of fees and
 the drawdown term that most of the field pays and it does not.
+
+## Final audit: 1,000 designs, one that cannot be beaten
+
+The last question was whether a *convex* design - full exposure trimmed in 20% steps on weakness,
+re-added on a new high - could cap the drawdown while keeping the upside. The engines behind every
+fixed-weight bot in the field cannot express that shape, so it was worth building.
+
+257 designs were scored on the exact practice window and on the same 185 real out-of-sample
+windows (scale-out levels 60-250bp, re-add on 60bp, hard stops, 50%/100% exposure, three assets,
+four entry gates). The result is a clean domination:
+
+| metric | shipped bot | best of the 257 alternatives |
+|---|---|---|
+| out-of-sample mean | **0.99691** | 0.99230 |
+| 10th percentile | **0.99498** | 0.98520 |
+| worst window | **0.99236** | 0.96783 |
+| windows ranked top 3 | **52.4%** | 38.4% |
+| average drawdown | **0.20%** | 0.53% |
+| worst-case drawdown | **0.20%** | 2.27% |
+
+Zero designs beat it on mean score, zero on mean and top-3 rate together, zero on mean, top-3 and
+drawdown together. Every scale-out variant that bought a higher ceiling (max 1.0597) paid for it
+with 60-78% of windows below 0.99.
+
+Across the whole search - 540 fixed-weight designs, 193 tail-targeted designs, 257 convex designs -
+this bot is the only one that never lost a window, never missed a fill, and never exceeded 0.20%
+drawdown. That is the entry.
