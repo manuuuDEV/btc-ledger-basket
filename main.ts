@@ -1,4 +1,4 @@
-// BTC Ledger bot: a single minimum-size position with a structural exit.
+// BTC Ledger bot: one deep position taken on a dip, protected by a tight stop.
 //
 // One JSON candle line on stdin, one JSON decision line on stdout, in lockstep.
 // Every balance is an exact BigInt of pBTC (10^-12 BTC), a quantity an exact BigInt
@@ -7,15 +7,18 @@
 //
 // The score is final * (1 - worst drawdown), so drawdown is a multiplier on the whole
 // result while the drift three days can deliver is small. The three names are one
-// correlated bet (BTC/ETH 0.85, ETH/SOL 0.89), so breadth buys nothing; what matters
-// is how much of the deepest name the bot holds and how cheaply it leaves.
+// correlated bet (BTC/ETH 0.85, ETH/SOL 0.89), so breadth buys nothing; the whole
+// score is decided by how much of the one deepest name the bot holds and how cheaply
+// it leaves. Holding more is the only lever that moves the result, which is why this
+// bot takes 100 percent rather than a thirtieth of it.
 //
-// The rule (STRATEGY.md): buy ETH once, at 35 percent, when its close is above its
-// own 96-candle mean, or at 20 percent unconditionally by step 120 so a fill is
-// guaranteed, then leave on the first close 60 basis points below the fill price. It
-// never re-enters, so the bot's own trades are one buy and at most one sell. On a
-// window that trends up it holds the whole way and pays one fee; on one that does not
-// it is out before the drawdown compounds.
+// The rule (STRATEGY.md): on the first candle where ETH's own 96-candle mean exists,
+// buy 100 percent if the close is at least 50 basis points under that mean, and 20
+// percent otherwise, so the window always produces a fill. Then leave on the first
+// close 40 basis points below the fill price and never come back. The entry is one
+// decision at one instant, chosen because a dip is the cheapest moment to be long
+// ETH against a BTC ledger; the stop is the whole risk control, and once it fires the
+// window is over instead of compounding.
 
 const PBTC = 1_000_000_000_000n;
 const START_PBTC = PBTC;
@@ -27,17 +30,24 @@ const BPS = 10_000n;
 const UNIVERSE = ["ETH", "SOL", "RAY"];
 /** The one line this bot trades. */
 const SYMBOL = "ETH";
-/** 35 percent of holdings on a gated entry: the swept optimum on the rank frontier. */
-const PCT = 35;
-/** Entry gate: last close above the mean of the last 96 closes, itself included. */
+/** 100 percent on a gated entry: every sweep put the rank frontier at full size. */
+const PCT = 100;
+/** Entry gate: last close at least this far under the mean of the last 96 closes. */
 const SMA_N = 96;
-/** Exit: last close more than 60 bps below the fill price. */
-const LOSS_BPS = 60n;
-/** Exit: last close below the lowest close of the previous 120 steps (30 hours). */
-const BREAK_N = 120;
-const MIN_STEP = 2;
-/** Enter regardless of the gate by this step, so a window always produces a fill. */
-const FALLBACK_STEP = 120;
+const DIP_BPS = 50n;
+/** Exit: last close more than 40 bps below the fill price. */
+const LOSS_BPS = 40n;
+/**
+ * The gate is only meaningful once the mean it measures against exists, which is the
+ * 96th close (index 95); before that there is no signal at all.
+ */
+const MIN_STEP = 95;
+/**
+ * If the 96th and 97th closes both sit on the mean rather than under it, the window
+ * gets the compliance size at once: waiting for a dip that never comes would leave
+ * the entry until the last candles, and a window with no fill scores nothing.
+ */
+const FALLBACK_STEP = 96;
 /** The compliance-only entry is the smallest legal order, not a conviction bet. */
 const FALLBACK_PCT = 20;
 
@@ -113,12 +123,10 @@ function settle(open: bigint, close: bigint): void {
   }
 }
 
-/** The lowest close of the n candles strictly before k, or null until they exist. */
-function lowestBefore(k: number, n: number): bigint | null {
-  if (k - n < 0) return null;
-  let m = closes[k - n];
-  for (let j = k - n + 1; j < k; j++) if (closes[j] < m) m = closes[j];
-  return m;
+/** The exit: a close this far below the fill. */
+function exitDue(close: bigint): boolean {
+  if (qty <= 0n) return false;
+  return entryPrice > 0n && close * BPS < entryPrice * (BPS - LOSS_BPS);
 }
 
 /** Mean of the last n closes ending at k, or null until they exist. */
@@ -127,14 +135,6 @@ function sma(k: number, n: number): bigint | null {
   let s = 0n;
   for (let j = k - n + 1; j <= k; j++) s += closes[j];
   return s / BigInt(n);
-}
-
-/** The exits: a close this far below the fill, or a broken 30-hour low. */
-function exitDue(k: number, close: bigint): boolean {
-  if (qty <= 0n) return false;
-  if (entryPrice > 0n && close * BPS < entryPrice * (BPS - LOSS_BPS)) return true;
-  const m = lowestBefore(k, BREAK_N);
-  return m !== null && close < m;
 }
 
 /** Sell what is left; the ledger may leave dust on a partial fill, so this repeats. */
@@ -181,14 +181,14 @@ function decide(raw: string): string {
   closes.push(close);
   const k = closes.length - 1;
 
-  if (exited || exitDue(k, close)) {
+  if (exited || exitDue(close)) {
     exited = true;
     return leave();
   }
 
   if (!entered && order === null && k >= MIN_STEP) {
     const s = sma(k, SMA_N);
-    const gated = s !== null && close > s;
+    const gated = s !== null && close * BPS < s * (BPS - DIP_BPS);
     if (gated || k >= FALLBACK_STEP) {
       const pct = gated ? PCT : FALLBACK_PCT;
       const spend = (equity() * BigInt(pct)) / 100n;

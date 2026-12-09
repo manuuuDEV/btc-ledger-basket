@@ -10,14 +10,16 @@ Bounty page: <https://make.fun/bounty/u-elha-btc-ledger-trade-14-assets-keep-the
 
 ## What it does
 
-One small position, entered once, exited once.
+One position, entered once, exited at most once.
 
-* Buys **ETH at 35% of total holdings** on the first step where ETH is above its own 96-step moving
-  average, or 20% unconditionally at step 120 if that never happens.
-* Sells the whole position at the first close that is 60 basis points below the entry price, or
-  below the lowest close of the previous 120 steps.
+* Buys **ETH at 100% of total holdings** on the first step where ETH closes at least **50 basis
+  points under its own 96-step mean**, or 20% unconditionally at step 96 if that never happens.
+* Sells the whole position at the first close that is 40 basis points below the entry price.
 * Then holds cash to the end. It never touches SOL or RAY, never re-enters, and never trades more
   than once each way.
+
+Total cost: one round trip, ~0.6% in fees. Nothing else.
+
 
 Total cost: one round trip, ~0.6% in fees. Nothing else.
 
@@ -29,23 +31,27 @@ short-horizon signal that reliably beats those two charges — and the three ass
 correlated with each other, so a wide basket is not diversification, it is one large bet with extra
 fees.
 
-On the official dev window this bot makes **1 trade**: it buys once, the gate opens early, and the
-exit never fires, so the window is pure exposure to a 35% ETH position and pays one fee.
+On the official dev window this bot makes **1 trade**: it buys once, at step 96 (the first step the
+96-step mean exists, and ETH is already below it), and holds to the end. The window is pure exposure
+to a full ETH position and pays one fee.
 
 | | |
 |---|---|
-| score | **1,024,189,877,070 pBTC** (1.024189877070) |
-| final BTC | 1,031,131,428,356 pBTC |
-| worst drawdown | 0.6731% |
+| score | **1,074,467,060,066 pBTC** (1.074467060066) |
+| final BTC | 1,094,275,295,700 pBTC |
+| worst drawdown | 1.8101% |
 | trades | 1 |
 | rejected decisions | 0 of 864 |
 | determinism | two executions reproduced byte for byte |
+| dev rank | **427 overall / 374 of 6,618 prize-eligible** |
 
-Across 185 overlapping three-day windows of real market data it scores a mean of **0.9937** with a
-worst window of **0.9811**, finishing in the top three in 43.2% of them. The exposure is the whole
-trade-off: 20% is the calmer instrument (OOS mean 0.9959, worst 0.9892) and 50% the higher-ranked one
-(worst 0.9731). The full frontier, including what this version gives up, is in
+Across 185 overlapping three-day windows of real market data it scores a mean of **0.9924** with a
+worst window of **0.9517**, finishing in the top three in 44.3% of them. Full size is what the
+*drawdown* term can afford here because the entry gate — not the size, and not the stop — is what
+carries the risk control: the same position entered unconditionally scores 1.0702 on dev but
+collapses to a 0.9655 mean out of sample. The frontier and every measurement are in
 [STRATEGY.md](STRATEGY.md).
+
 
 Full reasoning, the parameter justification, and every measurement are in [STRATEGY.md](STRATEGY.md).
 

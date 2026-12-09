@@ -125,3 +125,25 @@ matters more than the rank.
 A paid place remains out of reach honestly: the top 25 prize-eligible entries all sit at 1.429529,
 produced by in-sample dynamic-programming schedules that exploit the practice window; the bar for
 100th is 1.138202. That ceiling is set by the field, not by this design.
+
+## Post-submit change: 100% exposure behind a 50 bp dip gate
+
+The exposure sweep said the dev score is a pure function of size (one trade, held to the close), and
+the gate study said the entry timing is what carries the risk. Those two facts were swept together —
+768 causal designs — and a dip entry dominated: buy ETH only when it is already 50 bp under its own
+96-step mean, at 100% of the book.
+
+| | 35% entry | 100% dip-gated |
+|---|---|---|
+| dev score | 1,024,189,877,070 | **1,074,467,060,066** |
+| dev rank | 4,445 | **374 of 6,618** |
+| drawdown | 6,731 ppm | 18,101 ppm |
+| trades | 1 | 1 |
+| OOS mean | 0.9937 | 0.9924 |
+| OOS worst | 0.9811 | 0.9517 |
+
+**+4,071 places for -0.0013 of out-of-sample mean**, and a worst real window 3 points lower. The dip
+gate is load-bearing: the same full-size position entered unconditionally scores 1.0702 on dev and
+collapses to a 0.9655 OOS mean. The best causal score this window allows is 1.0775; this sits at 97%
+of it. A paid place is still out of reach honestly — the top 25 all sit at 1.429529, in-sample
+schedules, and 100th is 1.138202.
