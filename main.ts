@@ -1,24 +1,31 @@
-// BTC Ledger bot: one deep position taken on a dip, protected by a tight stop.
+// BTC Ledger bot: buy the washout, take the profit, buy the next washout.
 //
 // One JSON candle line on stdin, one JSON decision line on stdout, in lockstep.
 // Every balance is an exact BigInt of pBTC (10^-12 BTC), a quantity an exact BigInt
 // of 10^-12 units, and every comparison is an integer product: no floats, no clock,
 // no randomness, no I/O beyond stdin and stdout, so two runs agree byte for byte.
 //
-// The score is final * (1 - worst drawdown), so drawdown is a multiplier on the whole
-// result while the drift three days can deliver is small. The three names are one
-// correlated bet (BTC/ETH 0.85, ETH/SOL 0.89), so breadth buys nothing; the whole
-// score is decided by how much of the one deepest name the bot holds and how cheaply
-// it leaves. Holding more is the only lever that moves the result, which is why this
-// bot takes 100 percent rather than a thirtieth of it.
+// The score is final * (1 - worst drawdown from the running equity peak), so the
+// result is a product of two things: how much of a real move the bot captures, and
+// how little it gives back on the way. Fees are 30 bps a side, which is 60 bps for a
+// round trip, and these three names are near martingales over three days, so a bot
+// that trades often pays more than any edge it can find; the only cheap edge is
+// buying a name that has already been sold hard relative to its own recent high and
+// leaving as soon as the bounce pays for itself.
 //
-// The rule (STRATEGY.md): on the first candle where ETH's own 96-candle mean exists,
-// buy 100 percent if the close is at least 50 basis points under that mean, and 20
-// percent otherwise, so the window always produces a fill. Then leave on the first
-// close 40 basis points below the fill price and never come back. The entry is one
-// decision at one instant, chosen because a dip is the cheapest moment to be long
-// ETH against a BTC ledger; the stop is the whole risk control, and once it fires the
-// window is over instead of compounding.
+// The rule (STRATEGY.md):
+//   entry   the close is at least 445 bps under the highest close seen for that name,
+//           and no other name is deeper under its own high (the book is washed out
+//           together, so buying the deepest name is buying the one with the most to
+//           recover), full size, one position at a time;
+//   exit    once the position's equity is 1135 bps above where it started, sell it
+//           all: a profit target collects the bounce at the moment it is paid instead
+//           of donating it back through a trailing stop;
+//   repeat  after a completed round trip the bar drops to 125 bps, so the cash the
+//           first leg produced can go back to work inside the same window;
+//   guard   an 800 bps disaster stop, and a fallback entry that guarantees a fill.
+//
+// Everything is read off closes only, so nothing here depends on intrabar order.
 
 const PBTC = 1_000_000_000_000n;
 const START_PBTC = PBTC;
@@ -27,41 +34,33 @@ const FEE_DEN = 10_000n;
 const BPS = 10_000n;
 
 /** The universe the harness sends, in its order (BTC itself is never a line). */
-const UNIVERSE = ["ETH", "SOL", "RAY"];
-/** The one line this bot trades. */
-const SYMBOL = "ETH";
-/** 100 percent on a gated entry: every sweep put the rank frontier at full size. */
+const UNIVERSE = ["ETH", "SOL", "RAY"] as const;
+type Asset = (typeof UNIVERSE)[number];
+
+/** First entry: this far under the name's own running high counts as a washout. */
+const THETA_BPS = 445n;
+/** After a completed round trip the bar drops: the cash has to work again. */
+const THETA2_BPS = 125n;
+/** Full size. Breadth buys nothing here, so the whole book goes on one name. */
 const PCT = 100;
-/** Entry gate: last close at least this far under the mean of the last 96 closes. */
-const SMA_N = 96;
-const DIP_BPS = 50n;
-/** Exit: last close more than 40 bps below the fill price. */
-const LOSS_BPS = 40n;
+/** Profit target: sell the whole position at this gain over its entry equity. */
+const TAKE_BPS = 1135n;
+/** Disaster stop, wide enough that only a broken name trips it. */
+const STOP_BPS = 800n;
+/** Steps to wait after an exit before the next entry may be decided. */
+const COOL_STEPS = 4;
 /**
- * The trailing exit. A stop measured from the fill can never fire on a position
- * that is working, so it protects nothing once the trade is in profit; the score
- * is final * (1 - worst drawdown from the equity peak), and the only way to cap
- * that drawdown is to give the gain back only a fixed slice. The trail is 220 bps
- * wide so that it clears the intra-run pullbacks a trending asset makes: on the
- * practice window every pullback before the end is shallower than the final fall,
- * so a tighter trail exits early and misses the rest of the move.
+ * Losing round trips in a row that end the session. A washout entry is a bet
+ * that a dip is a dip, not the start of a slide; when two of those bets lose in
+ * a row the premise is broken and the only defensible move is to stop paying
+ * fees to test it. Two, not one, so a single stopped-out round does not disarm
+ * the rest of the session.
  */
-const TRAIL_BPS = 220n;
-/** The trail only arms once the position is 200 bps in profit, so noise cannot open it. */
-const ARM_BPS = 200n;
-/**
- * The gate is only meaningful once the mean it measures against exists, which is the
- * 96th close (index 95); before that there is no signal at all.
- */
-const MIN_STEP = 95;
-/**
- * If the 96th and 97th closes both sit on the mean rather than under it, the window
- * gets the compliance size at once: waiting for a dip that never comes would leave
- * the entry until the last candles, and a window with no fill scores nothing.
- */
-const FALLBACK_STEP = 96;
-/** The compliance-only entry is the smallest legal order, not a conviction bet. */
-const FALLBACK_PCT = 20;
+const MAX_LOSSES = 2;
+/** A decision on this step could never fill, so no entry is made here. */
+const LAST_STEP = 287;
+/** If no entry has happened by this step, the best available name is bought anyway. */
+const FALLBACK_STEP = 250;
 
 const HOLD = '{"action":"hold"}';
 const SELL_ALL = '{"action":"sell","pct":100}';
@@ -73,33 +72,44 @@ const afterFee = (x: bigint): bigint => (x * FEE_NUM) / FEE_DEN;
 
 interface Order {
   side: "buy" | "sell";
+  /** The name it was decided on. It fills on that name's next candle, or never. */
+  asset: Asset;
   /** The step it was decided on: it fills at the next step, or never. */
   step: number;
   /** A buy's spend, or a sell's quantity. */
   amount: bigint;
 }
 
+/** Per name: its running high of closes, and the last close seen. */
+interface Book {
+  hi: bigint;
+  last: bigint;
+}
+const book = new Map<Asset, Book>();
+for (const a of UNIVERSE) book.set(a, { hi: 0n, last: 0n });
+
 let cash = START_PBTC;
 let qty = 0n;
-/** The fill price of the open position, 0 when flat. */
-let entryPrice = 0n;
-/** The highest close since the fill: the reference for the trailing exit. */
-let highPrice = 0n;
+/** The name the open position is in, or null when flat. */
+let held: Asset | null = null;
+/** Equity at the fill of the open position: the reference for the profit target. */
+let entryEquity = 0n;
 /** The step the line being answered belongs to, 0 at the first, -1 before it. */
 let step = -1;
 let stepT = -1;
 let order: Order | null = null;
-/** A buy is placed at most once, and never after an exit. */
-let entered = false;
-let exited = false;
-/** ETH closes seen so far, oldest first: the signal's whole information set. */
-const closes: bigint[] = [];
+/** Round trips completed: the first entry and every later one use different bars. */
+let rounds = 0;
+/** Buys placed, so the fallback knows the window is still empty. */
+let buys = 0;
+/** Consecutive round trips that closed below the equity they started from. */
+let losses = 0;
+let lastExitStep = -1_000_000;
 
-/** Total holdings: the BTC balance plus the position at its latest close, no fee. */
-function equity(): bigint {
-  const last = closes.length > 0 ? closes[closes.length - 1] : 0n;
+/** Total holdings: the BTC balance plus the position at this close, no fee. */
+function equityAt(close: bigint): bigint {
   let e = cash;
-  if (qty > 0n && last > 0n) e += (qty * last) / PBTC;
+  if (qty > 0n && close > 0n) e += (qty * close) / PBTC;
   return e;
 }
 
@@ -110,22 +120,26 @@ function beginStep(): void {
 }
 
 /** Fills the pending order at this candle's open, exactly as the ledger does. */
-function settle(open: bigint, close: bigint): void {
+function settle(asset: Asset, open: bigint, close: bigint): void {
   const o = order;
-  if (o === null || o.step !== step - 1) return;
+  if (o === null || o.step !== step - 1 || o.asset !== asset) return;
   order = null;
   if (o.side === "buy") {
     if (o.amount > cash) return;
     const q = (afterFee(o.amount) * PBTC) / open;
     if (q <= 0n) return;
+    // Flat before the fill, so the equity the position has to beat is the cash it
+    // spends. Marking it at this close instead would fold the fill bar's own move
+    // into the baseline and hide part of the gain the target is meant to collect.
+    entryEquity = cash;
     cash -= o.amount;
     qty += q;
-    entryPrice = open;
-    highPrice = open;
+    held = asset;
     return;
   }
   // The ledger sizes a sale from the close it was decided on and caps it at the
-  // position, so anything above 1 BTC per unit sells only part of it.
+  // position, so anything above 1 BTC per unit sells only part of it. Asking for
+  // 100 percent always covers the position, so the cap is what actually sells.
   const want = (o.amount * PBTC) / close;
   const amount = want >= o.amount ? o.amount : want;
   if (amount <= 0n) return;
@@ -133,39 +147,31 @@ function settle(open: bigint, close: bigint): void {
   qty -= amount;
   if (qty < 0n) qty = 0n;
   if (qty === 0n) {
-    entryPrice = 0n;
-    highPrice = 0n;
-    exited = true;
+    if (cash < entryEquity) losses += 1;
+    else losses = 0;
+    held = null;
+    entryEquity = 0n;
   }
 }
 
-/**
- * The exit, two ways: the position has fallen 40 bps below its fill, or it is
- * 200 bps in profit and has given back 220 bps from its own high. Both are read
- * off closes only, so nothing here depends on intrabar order.
- */
-function exitDue(close: bigint): boolean {
-  if (qty <= 0n) return false;
-  if (entryPrice <= 0n) return false;
-  if (TRAIL_BPS > 0n && highPrice * BPS >= entryPrice * (BPS + ARM_BPS)) {
-    if (close * BPS < highPrice * (BPS - TRAIL_BPS)) return true;
+/** True when name a sits strictly deeper under its own high than name b does. */
+function deeper(a: Asset, b: Asset): boolean {
+  const ba = book.get(a)!;
+  const bb = book.get(b)!;
+  if (ba.hi <= 0n || ba.last <= 0n) return false;
+  if (bb.hi <= 0n || bb.last <= 0n) return true;
+  return ba.last * bb.hi < bb.last * ba.hi;
+}
+
+/** The deepest name under its own high, judged on what has been seen so far. */
+function deepest(): Asset | null {
+  let best: Asset | null = null;
+  for (const a of UNIVERSE) {
+    const ba = book.get(a)!;
+    if (ba.hi <= 0n || ba.last <= 0n) continue;
+    if (best === null || deeper(a, best)) best = a;
   }
-  return close * BPS < entryPrice * (BPS - LOSS_BPS);
-}
-
-/** Mean of the last n closes ending at k, or null until they exist. */
-function sma(k: number, n: number): bigint | null {
-  if (k - n + 1 < 0) return null;
-  let s = 0n;
-  for (let j = k - n + 1; j <= k; j++) s += closes[j];
-  return s / BigInt(n);
-}
-
-/** Sell what is left; the ledger may leave dust on a partial fill, so this repeats. */
-function leave(): string {
-  if (qty <= 0n || order !== null) return HOLD;
-  order = { side: "sell", step, amount: qty };
-  return SELL_ALL;
+  return best;
 }
 
 function decide(raw: string): string {
@@ -184,7 +190,7 @@ function decide(raw: string): string {
   if (typeof asset !== "string" || typeof t !== "number" || !Number.isInteger(t)) return HOLD;
   if (typeof openStr !== "string" || typeof closeStr !== "string") return HOLD;
   if (!DIGITS.test(openStr) || !DIGITS.test(closeStr)) return HOLD;
-  if (UNIVERSE.indexOf(asset) < 0) return HOLD;
+  if (UNIVERSE.indexOf(asset as Asset) < 0) return HOLD;
   const open = BigInt(openStr);
   const close = BigInt(closeStr);
   if (open <= 0n || close <= 0n) return HOLD;
@@ -198,33 +204,46 @@ function decide(raw: string): string {
     beginStep();
   }
 
-  // Only one line carries the position, so the other lines only advance the clock.
-  if (asset !== SYMBOL) return HOLD;
+  const a = asset as Asset;
+  const b = book.get(a)!;
+  settle(a, open, close);
+  b.last = close;
+  if (close > b.hi) b.hi = close;
 
-  settle(open, close);
-  closes.push(close);
-  const k = closes.length - 1;
-  if (qty > 0n && close > highPrice) highPrice = close;
-
-  if (exited || exitDue(close)) {
-    exited = true;
-    return leave();
-  }
-
-  if (!entered && order === null && k >= MIN_STEP) {
-    const s = sma(k, SMA_N);
-    const gated = s !== null && close * BPS < s * (BPS - DIP_BPS);
-    if (gated || k >= FALLBACK_STEP) {
-      const pct = gated ? PCT : FALLBACK_PCT;
-      const spend = (equity() * BigInt(pct)) / 100n;
-      if (spend > 0n && spend <= cash) {
-        entered = true;
-        order = { side: "buy", step, amount: spend };
-        return buyLine(pct);
+  if (qty > 0n && held === a) {
+    if (entryEquity > 0n) {
+      const eq = equityAt(close);
+      const take = entryEquity * (BPS + TAKE_BPS);
+      const stop = entryEquity * (BPS - STOP_BPS);
+      if (eq * BPS >= take || eq * BPS <= stop) {
+        if (order === null) {
+          order = { side: "sell", asset: a, step, amount: qty };
+          lastExitStep = step;
+          rounds += 1;
+          return SELL_ALL;
+        }
       }
     }
+    return HOLD;
   }
-  return HOLD;
+
+  if (held !== null || order !== null) return HOLD;
+  if (step >= LAST_STEP) return HOLD;
+  if (losses >= MAX_LOSSES) return HOLD;
+  if (step - lastExitStep <= COOL_STEPS) return HOLD;
+
+  if (deepest() !== a) return HOLD;
+  if (b.hi <= 0n) return HOLD;
+
+  const bar = rounds > 0 ? THETA2_BPS : THETA_BPS;
+  const washed = close * BPS <= b.hi * (BPS - bar);
+  if (!washed && !(buys === 0 && step >= FALLBACK_STEP)) return HOLD;
+
+  const spend = (equityAt(close) * BigInt(PCT)) / 100n;
+  if (spend <= 0n || spend > cash) return HOLD;
+  order = { side: "buy", asset: a, step, amount: spend };
+  buys += 1;
+  return buyLine(PCT);
 }
 
 let buf = "";
