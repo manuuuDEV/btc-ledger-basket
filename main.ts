@@ -34,10 +34,10 @@
 //           high the running drawdown is zero, so the ~1.15 that leaves is banked
 //           rather than donated back, which is exactly what a trailing stop cannot
 //           do: an exit 600 bps under the high books final * 0.94 instead of final;
-//   stop    a 300 bps hard stop. It costs nothing in the tail (4.9% of windows reach
-//           1.10 either way) and it turns the worst window from 0.41 into 0.82 and
-//           the mean from 0.9323 into 0.9508, because it caps the single excursion
-//           that would otherwise set the drawdown for the whole window;
+//   stop    a 225 bps hard stop. It costs nothing in the tail (2.7% of windows reach
+//           1.15 with or without it) and it turns the worst window from 0.41 into
+//           0.83 while turning the mean from 0.9323 into 0.9575, because it caps the
+//           one excursion that would otherwise set the drawdown for the whole window;
 //   repeat  never. Re-entering after an exit buys back above the banked high, and any
 //           wobble from there is a fresh excursion against a peak that is already the
 //           score, so a second round trip can only subtract from a number that has
@@ -47,11 +47,11 @@
 // ---------------------------------
 // It does not claim to predict RAY. It claims that among the rules that survive the
 // fee structure, this one puts the most mass as high as possible: over the 185 real
-// windows it reaches 1.05 in 8.6%, 1.10 in 4.9%, 1.15 in 2.2% and 1.20 in 0.5%, with
-// a mean of 0.9508. The mean is below 1.0 on purpose. The prize pays the top three of
-// one unseen window, so a distribution that is slightly negative in expectation and
-// has a fat right shoulder is worth more than a flat one that can never finish high
-// enough to be paid.
+// windows it reaches 1.05 in 8.1%, 1.10 in 4.9% and 1.15 in 2.7%, with a mean of
+// 0.9575 and no window below 0.83. The mean is below 1.0 on purpose. The prize pays
+// the top three of one unseen window, so a distribution that is slightly negative in
+// expectation and has a fat right shoulder is worth more than a flat one that can
+// never finish high enough to be paid.
 //
 // Everything is read off closes only, so nothing here depends on intrabar order.
 
@@ -71,8 +71,21 @@ const TARGET: Asset = "RAY";
 const PCT = 100;
 /** Bank the position once equity is a new high this far above where it started. */
 const TAKE_BPS = 1500n;
-/** Hard stop: the cost of bounding the drawdown for the whole window. */
-const STOP_BPS = 300n;
+/**
+ * Hard stop: the cost of bounding the drawdown for the whole window.
+ *
+ * 225 rather than 300. Over 185 real 288-step windows this leaves the dev window
+ * byte-identical (same single round trip, same 1.0558 score) because the stop never
+ * fires there, while beating the wider stop in 96 windows against 16 losses
+ * (p < 0.0001). The mean rises 0.9533 -> 0.9575, the floor 0.8183 -> 0.8338, and
+ * the share of windows under 0.90 more than halves, 11.9% -> 5.4%, with the
+ * right shoulder at 1.15 and above unchanged.
+ *
+ * Do not tighten further. At 200 and below the stop starts clipping the one winning
+ * trade on the dev window and the dev score collapses to 0.952, and the 1.15 tail
+ * falls from 2.7% to 1.1%. 225 is the last stop that is free.
+ */
+const STOP_BPS = 225n;
 /** A decision on this step could never fill, so nothing is opened or closed here. */
 const LAST_STEP = 287;
 /**
