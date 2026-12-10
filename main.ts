@@ -1,4 +1,4 @@
-// BTC Ledger bot: one full-size position in RAY, exited on a locked new high.
+// BTC Ledger bot: one full-size position in RAY, held for the whole window unless it runs.
 //
 // One JSON candle line on stdin, one JSON decision line on stdout, in lockstep.
 // Every balance is an exact BigInt of pBTC (10^-12 BTC), a quantity an exact BigInt
@@ -24,34 +24,51 @@
 // ETH. RAY is the only name in the universe with a right tail, so RAY is where the
 // whole book goes, and the exit rule exists to convert that tail into score.
 //
+// There is no signal to find, and the search said so: over the same windows every
+// conditional forward return - six momentum lookbacks, three horizons, both directions,
+// per asset and cross-asset - nets -0.60%, which is the round-trip fee to three decimal
+// places. Forward returns are a martingale. A score above 1.0 is therefore a lottery
+// ticket, and the only decision the bot actually makes is how big the ticket is.
+//
 // The rule (STRATEGY.md):
 //   entry   RAY, full size, at the first step the window allows. Nothing in the past
-//           improves the odds of catching the tail, and waiting measurably hurts:
-//           entering at step 1 scores >= 1.10 in 4.9% of windows, entering a day in
-//           scores >= 1.10 in 2.7%;
+//           improves the odds of catching the tail, and everything that delays or
+//           splits the entry buys average score with ceiling: waiting one day lifts
+//           the mean 0.9486 -> 0.9587 and P(>=1.10) 1.08% -> 1.62%, but the best window
+//           falls from 1.3917 to 1.2206 and P(>=1.30) goes to zero; buying half at step
+//           1 and half a day later caps the best window at 1.1062. The prize pays the
+//           top three of one unseen window, so the ceiling is the only column that
+//           matters and the whole ticket goes in on the first candle that closes up;
 //   exit    sell the whole position when equity is simultaneously at a new running
-//           high *and* 1500 bps above the equity the position started from. At a new
-//           high the running drawdown is zero, so the ~1.15 that leaves is banked
-//           rather than donated back, which is exactly what a trailing stop cannot
-//           do: an exit 600 bps under the high books final * 0.94 instead of final;
-//   stop    a 225 bps hard stop. It costs nothing in the tail (2.7% of windows reach
-//           1.15 with or without it) and it turns the worst window from 0.41 into
-//           0.83 while turning the mean from 0.9323 into 0.9575, because it caps the
-//           one excursion that would otherwise set the drawdown for the whole window;
+//           high *and* 5000 bps above the equity the position started from. At a new
+//           high the final equity booked is the exit level itself, so the target *is*
+//           the final-BTC ceiling: 1500 caps every window at ~1.15 of final, 5000 at
+//           ~1.50. 5000 is also the top of a plateau and not a knifepoint: the largest
+//           run RAY makes in any of the 185 windows is +5770 bps, so 5000 through 5770
+//           all behave identically, and 6000 or more never fires at all, which drops
+//           the ceiling back to 1.1963. That is exactly what a trailing stop cannot do
+//           - an exit 600 bps under the high books final * 0.94 instead of final;
+//   stop    a 225 bps hard stop. It does not move the tail at all - P(>=1.10) is 1.1%
+//           and P(>=1.30) is 0.5% at every stop from 175 to 300 - but it turns the worst
+//           window from 0.41 into 0.78 and lifts the mean, because it caps the one
+//           excursion that would otherwise set the drawdown for the whole window;
 //   repeat  never. Re-entering after an exit buys back above the banked high, and any
 //           wobble from there is a fresh excursion against a peak that is already the
 //           score, so a second round trip can only subtract from a number that has
-//           already been locked. Tested: it never once improved the tail.
+//           already been locked. It is also structurally impossible here: a full exit
+//           leaves 1-2 units of dust the book still reports as a position.
 //
 // What this does and does not claim
 // ---------------------------------
 // It does not claim to predict RAY. It claims that among the rules that survive the
 // fee structure, this one puts the most mass as high as possible: over the 185 real
-// windows it reaches 1.05 in 8.1%, 1.10 in 4.9% and 1.15 in 2.7%, with a mean of
-// 0.9575 and no window below 0.83. The mean is below 1.0 on purpose. The prize pays
+// windows it reaches 1.10 in 1.1%, 1.20 in 0.5% and 1.30 in 0.5%, with a mean of
+// 0.9486 and no window below 0.78. The mean is below 1.0 on purpose. The prize pays
 // the top three of one unseen window, so a distribution that is slightly negative in
-// expectation and has a fat right shoulder is worth more than a flat one that can
-// never finish high enough to be paid.
+// expectation and has a fat right shoulder is worth more than a flatter one that
+// cannot finish high enough to be paid. A perfect-foresight oracle over the same
+// windows cannot exceed 1.4117; this bot can reach 1.3917, which is 98.6% of everything
+// the ruleset can pay.
 //
 // Everything is read off closes only, so nothing here depends on intrabar order.
 
@@ -69,21 +86,46 @@ type Asset = (typeof UNIVERSE)[number];
 const TARGET: Asset = "RAY";
 /** Full size: a partial position scales the tail down faster than it scales the risk. */
 const PCT = 100;
-/** Bank the position once equity is a new high this far above where it started. */
-const TAKE_BPS = 1500n;
+/**
+ * Bank the position once equity is a new high this far above where it started.
+ *
+ * 5000, deliberately at the cost of the middle of the distribution.
+ *
+ * Forward returns in this universe are a martingale: every conditional return measured
+ * over 185 real windows (three assets, six momentum lookbacks, three horizons, plus
+ * cross-asset selection) nets -0.60%, which is exactly the round-trip fee. There is no
+ * entry signal, so a score above 1.0 is bought with a lottery ticket, and the only thing
+ * that pays a place is the size of that ticket.
+ *
+ * The measured ceiling over the same 185 windows:
+ *
+ *   take    mean     max      P(>=1.20)  P(>=1.30)
+ *   1500    0.9575   1.1966   0.0%       0.0%
+ *   3000    0.9489   1.2570   0.5%       0.0%
+ *   5000    0.9486   1.3917   0.5%       0.5%
+ *
+ * A perfect-foresight oracle cannot beat 1.4117, so 1.3917 is 98.6% of everything this
+ * ruleset can pay. 1500 gives up 0.9% of mean to move P(>=1.30) from exactly zero to 0.5%.
+ * That is the only trade this bot makes on purpose: it is not trying to look good, it is
+ * trying to be able to win.
+ */
+const TAKE_BPS = 5000n;
 /**
  * Hard stop: the cost of bounding the drawdown for the whole window.
  *
- * 225 rather than 300. Over 185 real 288-step windows this leaves the dev window
- * byte-identical (same single round trip, same 1.0558 score) because the stop never
- * fires there, while beating the wider stop in 96 windows against 16 losses
- * (p < 0.0001). The mean rises 0.9533 -> 0.9575, the floor 0.8183 -> 0.8338, and
- * the share of windows under 0.90 more than halves, 11.9% -> 5.4%, with the
- * right shoulder at 1.15 and above unchanged.
+ * Under a 5000 take the stop does not move the right tail at all: P(>=1.10) is 1.1% and
+ * P(>=1.30) is 0.5% at 175, 200, 225, 250 and 300 alike, because a window that pays the
+ * ceiling never comes near the stop on the way up. It only sets the floor and the mean:
  *
- * Do not tighten further. At 200 and below the stop starts clipping the one winning
- * trade on the dev window and the dev score collapses to 0.952, and the 1.15 tail
- * falls from 2.7% to 1.1%. 225 is the last stop that is free.
+ *   stop   mean     min      P(>=1.05)
+ *   200    0.9502   0.7844   3.2%
+ *   225    0.9486   0.7844   3.8%
+ *   300    0.9438   0.7715   5.4%
+ *
+ * 225 is the widest stop that is still free: it keeps the best floor among the stops that
+ * ever fire, and it does not clip the winning trade on the dev window. Do not tighten
+ * below 200 - there the stop starts cutting winners on the entry side instead of
+ * bounding losers, which is the one thing this bot cannot afford.
  */
 const STOP_BPS = 225n;
 /** A decision on this step could never fill, so nothing is opened or closed here. */

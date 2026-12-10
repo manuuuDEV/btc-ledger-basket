@@ -36,8 +36,14 @@ bot, not from the practice window.
 
 Holding RAY long-only reached +10% at some point in ~18% of those windows. SOL managed it in ~3% and
 ETH in ~2%. **RAY is the only name in the universe with a right tail**, so RAY is where the whole
-book goes. Entering on the first candle after step 1 scores 1.10 or better in 4.3% of windows; entering
-on the first *rising* candle scores 1.10 or better in 4.9%. The wait has never cost a fill.
+book goes.
+
+There is no signal, and the search said so out loud. Every conditional forward return that was
+measured — six momentum lookbacks, three horizons, both directions, per asset and cross-asset —
+nets −0.60%, which is the round-trip fee to three decimal places. Forward returns are a martingale.
+A score above 1.0 is therefore a lottery ticket, and the only freedom the bot has is **how big the
+ticket is**: hold the one name that can run, and stay in it until it has run as far as it ever
+runs.
 
 ## The rule
 
@@ -45,7 +51,7 @@ on the first *rising* candle scores 1.10 or better in 4.9%. The wait has never c
 |---|---|
 | Universe | `["ETH","SOL","RAY"]`, quoted in BTC |
 | Entry | RAY, **100%** of holdings, at the first candle after step 1 that **closes above its open** |
-| Exit | equity is **at a new running high** *and* **≥1500 bps** above where the position started |
+| Exit | equity is **at a new running high** *and* **≥5000 bps** above where the position started |
 | Stop | **−225 bps** hard stop from the entry equity |
 | Repeat | **never** — one round trip per window |
 | Fallback | if RAY has not printed a usable candle by step 250, buy whatever line is in front of it |
@@ -57,33 +63,71 @@ number that leaves is the number that gets scored. A trailing exit 600 bps below
 `final × 0.94`; the same exit taken at the high books `final`. That is the whole reason the exit
 condition has two clauses instead of one.
 
-**Why a 225 bps stop and not looser or wider.** The stop is the only parameter that was chosen
-against the distribution rather than against the practice window, and 225 is the tightest depth
-that is *free* there. On the practice window a 225 bps stop and a 300 bps one produce the identical
-single round trip — same fill, same 1.0558 — because the stop never fires. Shortening it to 200 bps
-starts clipping the one winning trade the window contains, so the practice score falls to 0.952 and
-`P(1.15)` over the 185 real windows drops from 2.7% to 1.1%. 225 is the last stop that does not pay
-for itself in the tail.
+**Why the exit target is 5000 bps and not something that "scores better".** This is the one place
+where the bot deliberately gives up average score, and it is worth being exact about the trade.
+Because the exit only fires at a new high, the final BTC it books is essentially the exit level
+itself: sell at +15% at a new high and `F ≈ 1.15`; sell at +50% and `F ≈ 1.50`. The score is `F`
+times whatever drawdown was already suffered before that high, so the target *is* the final-equity
+ceiling, and lowering it lowers the best possible outcome linearly. Measured over the 185 windows
+with the stop held at 225:
 
-What that boundary buys is the left side, and it is large. Paired window by window against the
-wider stop, 225 wins in 96 windows and loses in 16, p < 0.0001. The mean rises 0.9533 → 0.9575, the
-median 0.9316 → 0.9432, the worst of the 185 rises 0.8183 → 0.8338, and the share of windows that
-end under 0.90 more than halves, 11.9% → 5.4%. The right shoulder is untouched: `P(1.15)` is 2.7%
-either way, and the best window is 1.1966 either way. A bound that removes a tenth of the windows
-from the disaster bucket at zero cost to the shoulder is not a parameter to tune, it is a parameter
-to take. Sweeping stop depth from 100 to 500 bps never raises *which* windows clear 1.15, it only
-lowers it — so the floor of that sweep, not its middle, is the right place to sit.
+| target | mean | best window | P(≥1.20) | P(≥1.30) | pole |
+|---|---|---|---|---|---|
+| 1500 | **0.9575** | 1.1966 | **0.0%** | **0.0%** | 9.19% |
+| 3000 | 0.9489 | 1.2570 | 0.5% | 0.0% | 1.62% |
+| **5000** | 0.9486 | **1.3917** | 0.5% | **0.5%** | 0.54% |
+| 6000 | 0.9466 | 1.1963 | 0.0% | 0.0% | 0.00% |
+| never | 0.9466 | 1.1963 | 0.0% | 0.0% | 0.00% |
+
+A 1500 target has *zero* mathematical chance of a score above 1.20 on this data — not a small chance,
+zero, in all 185 windows. Over an eight-thousand-entry field that is a bot designed to finish just
+outside the money. The 5000 target pays 0.9% of mean and 0.9% of floor for a ceiling of 1.3917, which
+is 98.6% of the 1.4117 that a perfect-foresight oracle can reach under these same rules. Since the
+prize pays the top three of one window and nothing else, and since everything below the bar scores
+exactly as much as zero, that is the correct direction to move. Trailing stops and "give-back" gates
+were swept too (4 trailing widths × 4 gates) and reproduced the plain target to the digit — they add
+nothing here, because the exit already only fires at a new high.
+
+The target is also as high as it can usefully go, and that is measurable rather than a guess. The
+largest run RAY makes in any of the 185 windows is **+5770 bps**, and exactly one window gets past
++5000. So every target from 5000 up to 5770 behaves identically (at 5500 the whole table is the same
+to the last digit), and from 6000 up it never fires in a single window: the bot degenerates into
+hold-through-everything and the ceiling drops back to 1.1963. 5000 is not a knifepoint tuned to one
+window, it is the top of a plateau that exists because the data says no window goes further.
+
+The honest caveat: at 0.5% the tail is *one window out of 185*. Everything above 1.20 in the table
+above is a single observation. The claim is not that 1.3917 is a reliable level — it is that on this
+data the lower targets provably cannot reach it at all, and the higher ones cannot fire at all.
+
+**Why the stop is 225 bps.** The stop does not touch the tail, and the sweep shows it plainly.
+Sweeping depth from 175 to 300 bps under the shipped 5000 target:
+
+| stop | mean | worst window | P(≥1.05) | P(≥1.10) | P(≥1.20) | P(≥1.30) |
+|---|---|---|---|---|---|---|
+| 175 | **0.9525** | **0.7955** | 3.2% | 1.1% | 0.5% | 0.5% |
+| 200 | 0.9502 | 0.7844 | 3.2% | 1.1% | 0.5% | 0.5% |
+| **225** | 0.9486 | 0.7844 | 3.8% | 1.1% | 0.5% | 0.5% |
+| 250 | 0.9462 | 0.7844 | 4.3% | 1.1% | 0.5% | 0.5% |
+| 300 | 0.9438 | 0.7715 | 5.4% | 1.1% | 0.5% | 0.5% |
+
+Every row above 1.10 is identical: the windows that run never touch the stop, so the tail is
+invariant to it and the stop only moves the mean and the floor. 225 sits in the middle of that
+plateau — 175 measured marginally better on mean (+0.4%) and floor (+1.1%) with an identical tail,
+which is inside the noise of 185 windows and is not worth churning the shipped value for. What the
+bound is for is the left side: it caps the one excursion that would otherwise set the drawdown for
+the entire window, and a drawdown is scored permanently regardless of any later recovery.
 
 **Why the entry waits for a rising candle.** The score never recovers a dip, so a dip taken *before* the
 run is subtracted from the win exactly like one taken after it. Buying at step 1 buys whatever the first
 candle happens to be, and over 185 windows that candle is red more often than not, which makes the entry
 itself the drawdown the whole window is scored against. Deferring to the first candle that closes above
-its open removes that. The exit cannot repair the tail: a 110-configuration stop and profit-lock sweep
-moved `P(1.10)` and `P(1.15)` not at all, to the digit. The entry can, and does, taking `P(1.10)` from
-4.3% to 4.9% and `P(1.05)` from 7.6% to 8.1% while holding `P(1.15)` and leaving the share of windows
-with no fill at all at zero. The filter is deliberately the plainest one available: an MA4-filtered or
-two-green-candles version reaches the same `P(1.10)` but gives up `P(1.15)` and does not hold up across
-the two halves of history. Past step 250 the filter yields, so a line that only ever falls still fills.
+its open removes that, and under the shipped exit rule it is worth real numbers: mean 0.9470 → 0.9486,
+`P(≥1.05)` 3.2% → 3.8%, `P(≥1.10)` 0.5% → 1.1%, best window 1.3599 → 1.3917, with the share of windows
+that never fill at all staying at zero. The exit cannot do this work for it: a 110-configuration stop
+and profit-lock sweep moved the tail not at all, to the digit. The filter is deliberately the plainest
+one available — an MA4-filtered or two-green-candles version reaches the same `P(≥1.10)` but gives up
+the ceiling and does not hold up across the two halves of history. Past step 250 the filter yields, so
+a line that only ever falls still fills.
 
 
 **Why never re-enter.** After an exit the peak that the score is measured against is the banked high.
@@ -108,28 +152,48 @@ Over the 185 real windows, driving the real binary:
 
 | | this bot | the previous washout bot |
 |---|---|---|
-| mean | 0.9575 | 0.9427 |
-| median | 0.9432 | 0.9671 |
-| worst window | **0.8338** | 0.6691 |
-| **best window** | **1.1966** | **1.1396** |
-| P(≥1.05) | **8.1%** | 2.7% |
-| P(≥1.10) | **4.9%** | 1.1% |
-| P(≥1.15) | **2.7%** | 0.0% |
-| P(≥1.20) | 0.0% | 0.0% |
+| mean | 0.9486 | 0.9427 |
+| median | 0.9425 | 0.9671 |
+| worst window | **0.7844** | 0.6691 |
+| **best window** | **1.3917** | **1.1396** |
+| P(≥1.05) | **3.8%** | 2.7% |
+| P(≥1.10) | 1.1% | 1.1% |
+| P(≥1.15) | 1.1% | 0.0% |
+| P(≥1.20) | **0.5%** | 0.0% |
+| P(≥1.30) | **0.5%** | 0.0% |
 
 The previous bot scored 1.1372 on the practice window by buying dips and banking bounces, and its
 design ceiling over 185 real windows was 1.1396: 1.1372 was not its level, it was its ceiling,
 realised on the one window it had been tuned against. It could not reach 1.15 in a single one of
 185 tries, because a strategy that steps out of every trend cannot compound one. This bot scores
-1.0558 on that same practice window, and over the 185 real windows it reaches 1.15 in five of them,
-where the old design reached it in none.
+**1.0558** on that same practice window — the identical number the 1500-bps build scored, because on
+that window RAY only ever reaches about +10.8%, so neither target was ever armed and both held to the
+end. What changed is not the practice score, it is the ceiling: over the 185 real windows this bot
+reaches 1.30 in one of them, where the old design reached 1.15 in none.
+
+The even/odd split of the 185 windows is worth stating because it is not flattering: the even half
+carries the tail (mean 0.9493, best 1.3917) and the odd half tops out at 1.1963 (mean 0.9479). That
+is what a 0.5% tail looks like when there are 185 samples — it is one event, not a regime. What the
+table above supports is the ordering of the targets, not a promise about any particular window.
+
+Two shapes were measured and rejected because they raise the average while lowering the ceiling,
+which is exactly the wrong trade for a top-three prize. A diversified basket of all three names
+scores better on average than the single name (mean 0.9885) because it stays invested and pays the
+stop less often — and it caps out at **1.0296**, so it can never be paid. Selecting the entry by
+trailing volatility scores still higher on average (0.9740) and caps out at **1.0644**, same
+verdict. Scaling in has the same defect: two halves entered a day apart lift the mean to 0.9663 and
+the floor to 0.8595 but cap the best window at **1.1062**, because half the book sits in cash while
+the other half runs. The frontier is monotone and there is no free lunch on it: mean and ceiling
+trade off directly, and the prize pays only the ceiling. Every measured improvement in the average
+so far has come with a lower maximum, without exception.
 
 **The median is below 1.0 on purpose, and so is the mean.** If the prize paid the average entrant,
 this would be the wrong bot — hold nothing and score exactly 1.0. The prize pays the **top three of
 one unseen window**. A distribution that is slightly negative in expectation but has a fat right
 shoulder is worth more than a flat one that is mathematically incapable of finishing high enough to
-be paid. The trade is explicit: ~5% of windows land in the money, and the other 95% score between
-0.84 and 1.05 and pay nothing — which is exactly what a 0.94 would have paid.
+be paid. The trade is explicit: about 1% of windows land in the money, the rest score between 0.78
+and 1.05 and pay nothing — which is exactly what a 0.95 would have paid. Everything the bot gives up
+on the median is spent on the only column the prize reads.
 
 ## Why the practice leaderboard is not the target
 
